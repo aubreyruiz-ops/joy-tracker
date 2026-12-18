@@ -384,11 +384,8 @@ export default function App() {
     const exps = data.expenses.filter(e => ids.has(e.event_id))
     const spons = data.sponsors.filter(s => ids.has(s.event_id))
     const sum = (arr, fn = x => Number(x.amount)) => arr.reduce((a,x) => a + (Number(fn(x))||0), 0)
-    const f = fmt, td = pdfTd, tbl = pdfTbl, stat = pdfStat, link = pdfLink
-    const neg = n => n < 0 ? `(${f(-n)})` : f(n)
+    const f = fmt, td = pdfTd, tbl = pdfTbl, link = pdfLink
     const color = n => n >= 0 ? '#059669' : '#DC2626'
-    const subhead = label => `<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:#aaa;margin:0 0 8px;">${label}</div>`
-    const h2 = label => `<h2 style="font-size:17px;font-weight:800;margin:0 0 12px;">${label}</h2>`
     // Extra commissions are deliberately left out: Joy commission here is the event fee less Joy's own contribution.
     const row = ev => {
       const revenue = evtAllSp(ev.id), costs = evtSpent(ev.id), gross = evtGross(ev.id), credit = evtJoy(ev.id), net = gross - credit
@@ -409,84 +406,125 @@ export default function App() {
     const cats = {}
     exps.forEach(e => { const c = e.category || 'Misc'; cats[c] = (cats[c]||0) + Number(e.amount) })
     const catRows = Object.entries(cats).sort((a,b) => b[1]-a[1])
-    const line = (label, val, opts = {}) => `<tr><td style="padding:9px 12px;border-bottom:1px solid #f0ede8;font-size:13px;${opts.bold?'font-weight:700;':''}${opts.indent?'padding-left:28px;':''}${opts.top?'border-top:1.5px solid #e8e6e0;':''}">${label}</td><td style="padding:9px 12px;border-bottom:1px solid #f0ede8;font-size:13px;text-align:right;${opts.bold?'font-weight:700;':''}${opts.top?'border-top:1.5px solid #e8e6e0;':''}">${val===''?'':neg(val)}</td></tr>`
-    const statement = `<table style="width:100%;border-collapse:collapse;border:1px solid #e8e6e0;margin-bottom:28px;"><tbody>
-      ${line('Revenue','',{bold:true})}
-      ${line('Sponsorship income, paid',revPaid,{indent:true})}
-      ${line('Sponsorship income, pending',revPending,{indent:true})}
-      ${revJoy>0?line('Joy sponsorship',revJoy,{indent:true}):''}
-      ${line('Total revenue',T('revenue'),{bold:true,top:true})}
-      ${line('Event costs','',{bold:true})}
-      ${catRows.map(([c,v]) => line(c,v,{indent:true})).join('')}
-      ${line('Total event costs',T('costs'),{bold:true,top:true})}
-      ${line('Result before Joy commission',T('revenue')-T('costs'),{bold:true})}
-      ${line('Joy commission, gross',T('gross'),{indent:true})}
-      ${T('credit')>0?line('Less Joy contribution credit',-T('credit'),{indent:true}):''}
-      ${line('Joy commission, net',T('net'),{bold:true,top:true})}
-      ${line(`Net result to ${client.name}${year==='all'?'':`, ${year}`}`,T('result'),{bold:true,top:true})}
-      ${hasCarry?line(`Surplus carried forward from ${priorLabel}`,carried,{indent:true}):''}
-      ${hasCarry?line(`Closing balance to ${client.name}`,closing,{bold:true,top:true}):''}
-    </tbody></table>`
-    const byEvent = tbl(['Event','Date','Rate','Revenue','Event costs','Joy commission','Net result'],
-      rows.map(r => `<tr>${td([r.ev.name, evtDateLabel(r.ev), commLabelFor(r.ev), f(r.revenue), f(r.costs), f(r.net), `<span style="color:${color(r.result)};font-weight:700;">${neg(r.result)}</span>`])}</tr>`).join(''),
-      `<tr>${td(['<strong>Total</strong>','','',`<strong>${f(T('revenue'))}</strong>`,`<strong>${f(T('costs'))}</strong>`,`<strong>${f(T('net'))}</strong>`,`<strong style="color:${color(T('result'))};">${neg(T('result'))}</strong>`])}</tr>`)
     const pending = spons.filter(s => !s.joy_contribution && s.status !== 'Paid').sort((a,b) => Number(b.amount)-Number(a.amount))
-    const pendingTbl = pending.length === 0 ? '' : `${h2('Outstanding sponsor payments')}${tbl(['Sponsor','Event','Date','Amount','Invoice #'],
-      pending.map(s => `<tr>${td([s.sponsor_name, eName(s.event_id), s.date||'', f(s.amount), s.invoice_number||'—'])}</tr>`).join(''),
-      `<tr>${td(['<strong>Total</strong>','','',`<strong>${f(revPending)}</strong>`,''])}</tr>`)}`
+    const money = n => (n < 0 ? '−' : '') + f(Math.abs(n))
+    const niceDate = d => d ? new Date(d + 'T00:00:00').toLocaleDateString('en-US', year === 'all' ? { month:'short', day:'numeric', year:'numeric' } : { month:'short', day:'numeric' }) : ''
+    const niceRange = ev => ev.end_date && ev.end_date !== ev.date ? `${niceDate(ev.date)} – ${niceDate(ev.end_date)}` : niceDate(ev.date)
+    const section = (title, blurb, body) => `<div class="section"><h2>${title}</h2>${blurb ? `<p class="blurb">${blurb}</p>` : ''}${body}</div>`
+    const yearLabel = year === 'all' ? 'all years' : year
+    const moneyOut = T('costs') + T('net')
+
+    // 1. Where the money stands: a top-to-bottom walk from the opening balance to the closing balance.
+    const step = (sign, label, amount, note, cls = '') => `<div class="step ${cls}"><div class="sign">${sign}</div><div class="label">${label}${note ? `<div class="note">${note}</div>` : ''}</div><div class="amt">${amount}</div></div>`
+    const endLabel = hasCarry ? `Balance at end of ${year}` : (year === 'all' ? 'Net result' : `Net result for ${year}`)
+    const endValue = hasCarry ? closing : T('result')
+    const overview = `<div class="bridge">
+      ${hasCarry ? step('', `Balance carried in from ${priorLabel}`, money(carried)) : ''}
+      ${step('+', `Sponsor money for ${yearLabel} events`, f(T('revenue')), revPending > 0 ? `Includes ${f(revPending)} not received yet` : '')}
+      ${step('−', 'Event costs', f(T('costs')), 'Venues, AV, travel, food and other vendors')}
+      ${step('−', "Joy's fee", f(T('net')), T('credit') > 0 ? `${f(T('gross'))} commission, less Joy's own ${f(T('credit'))} contribution` : '')}
+      ${step('=', endLabel, money(endValue), '', 'total ' + (endValue >= 0 ? 'pos' : 'neg'))}
+    </div>
+    ${hasCarry ? `<p class="blurb" style="margin-top:14px;">The ${year} events on their own ${T('result') >= 0 ? 'made' : 'lost'} <strong>${f(Math.abs(T('result')))}</strong>. The ${priorLabel} balance ${endValue >= 0 ? 'covers that, leaving' : 'leaves'} <strong>${money(closing)}</strong>.</p>` : ''}`
+
+    // 2. Money in
+    const simple = (rows, totalLabel, total) => `<table class="simple"><tbody>${rows.map(([l, v]) => `<tr><td>${l}</td><td class="num">${f(v)}</td></tr>`).join('')}<tr class="tot"><td>${totalLabel}</td><td class="num">${f(total)}</td></tr></tbody></table>`
+    const moneyIn = simple([
+      ['Received from sponsors', revPaid],
+      ...(revPending > 0 ? [['Still owed by sponsors', revPending]] : []),
+      ...(revJoy > 0 ? [["Joy's own sponsorship", revJoy]] : []),
+    ], 'Total sponsor money', T('revenue'))
+    const owed = pending.length === 0 ? '' : `<h3>Still owed</h3>${tbl(['Sponsor','Event','Amount','Invoice #'],
+      pending.map(s => `<tr>${td([s.sponsor_name, eName(s.event_id), f(s.amount), s.invoice_number||'—'])}</tr>`).join(''),
+      `<tr>${td(['<strong>Total</strong>','',`<strong>${f(revPending)}</strong>`,''])}</tr>`)}`
+
+    // 3. Money out
+    const moneyOutTbl = `<table class="simple"><tbody>
+      ${catRows.map(([c, v]) => `<tr><td>${c}</td><td class="num">${f(v)}</td></tr>`).join('')}
+      <tr class="sub"><td>Event costs</td><td class="num">${f(T('costs'))}</td></tr>
+      <tr><td>Joy commission</td><td class="num">${f(T('gross'))}</td></tr>
+      ${T('credit') > 0 ? `<tr><td>Less Joy's own contribution</td><td class="num">−${f(T('credit'))}</td></tr>` : ''}
+      <tr class="sub"><td>Joy's fee</td><td class="num">${f(T('net'))}</td></tr>
+      <tr class="tot"><td>Total money out</td><td class="num">${f(moneyOut)}</td></tr>
+    </tbody></table>`
+
+    // 4. Event by event
+    const res = n => `<span style="color:${color(n)};font-weight:700;">${money(n)}</span>`
+    const byEvent = tbl(['Event','Date','Sponsor money','Event costs',"Joy's fee",'Result'],
+      rows.map(r => `<tr>${td([r.ev.name, niceRange(r.ev), f(r.revenue), f(r.costs), f(r.net), res(r.result)])}</tr>`).join(''),
+      `<tr>${td(['<strong>Total</strong>','',`<strong>${f(T('revenue'))}</strong>`,`<strong>${f(T('costs'))}</strong>`,`<strong>${f(T('net'))}</strong>`,res(T('result'))])}</tr>`)
+
+    // 5. Event detail
     const eventSection = r => {
       const ev = r.ev
       const evExps = data.expenses.filter(e => e.event_id === ev.id).sort((a,b) => (a.date||'').localeCompare(b.date||''))
       const evSpons = data.sponsors.filter(s => s.event_id === ev.id).sort((a,b) => (a.date||'').localeCompare(b.date||''))
-      const foot = `<tr><td colspan="4" style="padding:9px 12px;">Subtotal (event costs)</td><td style="padding:9px 12px;">${f(r.costs)}</td><td></td></tr>`
-        + `<tr><td colspan="4" style="padding:9px 12px;">Joy commission (${commLabelFor(ev)}${r.credit>0?`, less ${f(r.credit)} Joy contribution`:''})</td><td style="padding:9px 12px;">${f(r.net)}</td><td></td></tr>`
-        + `<tr><td colspan="4" style="padding:9px 12px;font-weight:700;border-top:1.5px solid #e8e6e0;">Total</td><td style="padding:9px 12px;font-weight:700;border-top:1.5px solid #e8e6e0;">${f(r.costs + r.net)}</td><td style="border-top:1.5px solid #e8e6e0;"></td></tr>`
-      return `
-      <div style="margin-bottom:32px;padding-top:24px;border-top:2px solid #e8e6e0;page-break-inside:auto;">
-        <div style="display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:2px;">
-          <h2 style="font-size:17px;font-weight:800;">${ev.name}</h2>
-          <div style="font-size:12px;color:#aaa;white-space:nowrap;">${evtDateLabel(ev)}</div>
-        </div>
-        <div style="font-size:13px;color:#888;margin-bottom:16px;">${[ev.city, ev.location].filter(Boolean).join(' · ')}</div>
-        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:20px;">
-          ${stat('Revenue',f(r.revenue),'#1D4ED8')}
-          ${stat('Event costs',f(r.costs),'#DC2626')}
-          ${stat(`Joy commission (${commLabelFor(ev)})`,f(r.net),'#330066')}
-          ${stat('Net result',neg(r.result),color(r.result))}
-        </div>
-        ${evSpons.length>0?`${subhead('Sponsor income')}${tbl(['Date','Sponsor','Amount','Status','Type','Notes','Invoice #'],evSpons.map(s=>`<tr>${td([s.date||'',s.sponsor_name,f(s.amount),s.status,s.joy_contribution?'Joy contribution':'External',s.notes||'',s.invoice_number||'—'])}</tr>`).join(''),`<tr>${td(['<strong>Total</strong>','',`<strong>${f(r.revenue)}</strong>`,'','','',''])}</tr>`)}`:''}
-        ${evExps.length>0?`${subhead('Event costs')}${tbl(['Date','Category','Vendor','Description','Amount','Receipt'],evExps.map(e=>`<tr>${td([e.date||'',e.category||'',e.vendor||'',e.description||'',f(e.amount),link(e.receipt_url)])}</tr>`).join(''),foot)}`:''}
+      const feeNote = `${commLabelFor(ev) === 'fixed' ? 'fixed fee' : commLabelFor(ev) + ' commission'}${r.credit > 0 ? `, less ${f(r.credit)} Joy contribution` : ''}`
+      return `<div class="event">
+        <div class="ev-head"><h3 class="ev-name">${ev.name}</h3><div class="ev-date">${niceRange(ev)}</div></div>
+        ${[ev.city, ev.location].filter(Boolean).length ? `<div class="ev-place">${[ev.city, ev.location].filter(Boolean).join(' · ')}</div>` : ''}
+        <table class="simple ev-sum"><tbody>
+          <tr><td>Sponsor money</td><td class="num">${f(r.revenue)}</td></tr>
+          <tr><td>Event costs</td><td class="num">−${f(r.costs)}</td></tr>
+          <tr><td>Joy's fee <span class="muted">(${feeNote})</span></td><td class="num">−${f(r.net)}</td></tr>
+          <tr class="tot"><td>Result</td><td class="num">${res(r.result)}</td></tr>
+        </tbody></table>
+        ${evSpons.length>0?`<h4>Sponsors</h4>${tbl(['Sponsor','Amount','Status','Invoice #','Notes'],evSpons.map(s=>`<tr>${td([s.sponsor_name + (s.joy_contribution ? ' <span class="muted">(Joy contribution)</span>' : ''),f(s.amount),s.status,s.invoice_number||'—',s.notes||''])}</tr>`).join(''))}`:''}
+        ${evExps.length>0?`<h4>Costs</h4>${tbl(['Date','Category','Vendor','Description','Amount','Receipt'],evExps.map(e=>`<tr>${td([niceDate(e.date),e.category||'',e.vendor||'',e.description||'',f(e.amount),link(e.receipt_url)])}</tr>`).join(''),`<tr>${td(['<strong>Total</strong>','','','',`<strong>${f(r.costs)}</strong>`,''])}</tr>`)}`:''}
       </div>`
     }
+
     const period = year === 'all' ? 'All years' : `January – December ${year}`
     const html = `<!DOCTYPE html><html><head><meta charset="UTF-8"><title>${client.name} P&amp;L ${year === 'all' ? '' : year}</title>
-    <style>*{box-sizing:border-box;margin:0;padding:0;}body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:#111118;background:white;padding:40px;max-width:960px;margin:0 auto;}@media print{.no-print{display:none;}}</style>
+    <style>
+      *{box-sizing:border-box;margin:0;padding:0;}
+      body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:#111118;background:white;padding:48px 40px;max-width:880px;margin:0 auto;line-height:1.45;}
+      h2{font-size:20px;font-weight:800;letter-spacing:-0.02em;margin:0 0 6px;}
+      h3{font-size:15px;font-weight:700;margin:24px 0 10px;}
+      h4{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:#999;margin:20px 0 8px;}
+      .blurb{font-size:14px;color:#555;margin:0 0 18px;}
+      .muted{color:#999;font-weight:400;}
+      .section{margin:0 0 48px;}
+      .bridge{border:1px solid #e8e6e0;border-radius:14px;overflow:hidden;}
+      .step{display:flex;align-items:center;gap:16px;padding:16px 22px;border-bottom:1px solid #f0ede8;}
+      .step:last-child{border-bottom:none;}
+      .sign{width:18px;font-size:20px;font-weight:700;color:#999;text-align:center;}
+      .label{flex:1;font-size:15px;}
+      .note{font-size:12px;color:#999;margin-top:2px;}
+      .amt{font-size:17px;font-weight:600;font-variant-numeric:tabular-nums;}
+      .step.total{background:#f6f3fb;}
+      .step.total .label{font-weight:800;font-size:16px;}
+      .step.total .amt{font-size:24px;font-weight:900;}
+      .step.pos .amt{color:#059669;} .step.neg .amt{color:#DC2626;}
+      table.simple{width:100%;border-collapse:collapse;margin-bottom:8px;}
+      table.simple td{padding:10px 4px;border-bottom:1px solid #f0ede8;font-size:14px;}
+      table.simple td.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;}
+      table.simple tr.sub td{font-weight:700;border-bottom:1.5px solid #e8e6e0;}
+      table.simple tr.tot td{font-weight:800;font-size:15px;border-top:2px solid #111118;border-bottom:none;padding-top:12px;}
+      td{font-variant-numeric:tabular-nums;}
+      .event{padding:28px 0 8px;border-top:2px solid #e8e6e0;}
+      .ev-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;}
+      .ev-name{font-size:17px;font-weight:800;margin:0;}
+      .ev-date{font-size:13px;color:#888;white-space:nowrap;}
+      .ev-place{font-size:13px;color:#888;margin:2px 0 0;}
+      .ev-sum{max-width:520px;margin-top:14px;}
+      .page-break{page-break-before:always;}
+      @media print{.no-print{display:none;} body{padding:0;} .event{page-break-inside:avoid;}}
+    </style>
     </head><body>
-    <div style="display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:32px;padding-bottom:20px;border-bottom:3px solid #330066;">
+    <div style="display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:40px;padding-bottom:20px;border-bottom:3px solid #330066;">
       <div>
         <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.1em;color:#330066;font-weight:700;margin-bottom:8px;">Joy Life — Profit &amp; Loss</div>
-        <h1 style="font-size:26px;font-weight:900;letter-spacing:-0.03em;margin-bottom:8px;">${client.name}</h1>
+        <h1 style="font-size:28px;font-weight:900;letter-spacing:-0.03em;margin-bottom:6px;">${client.name}</h1>
         <div style="font-size:14px;color:#666;">${period} &nbsp;·&nbsp; ${events.length} event${events.length!==1?'s':''}</div>
       </div>
       <button class="no-print" onclick="window.print()" style="font-size:13px;padding:10px 20px;background:#330066;color:white;border:none;border-radius:10px;cursor:pointer;font-weight:700;">Print / Save PDF</button>
     </div>
-    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:28px;">
-      ${stat('Total revenue',f(T('revenue')),'#1D4ED8')}
-      ${stat('Event costs',f(T('costs')),'#DC2626')}
-      ${stat('Joy commission',f(T('net')),'#330066')}
-      ${stat(year==='all'?'Net result':`${year} net result`,neg(T('result')),color(T('result')))}
-    </div>
-    ${hasCarry?`<div style="display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin:-16px 0 28px;">
-      ${stat(`Surplus carried forward from ${priorLabel}`,neg(carried),color(carried))}
-      ${stat('Closing balance',neg(closing),color(closing))}
-    </div>`:''}
-    ${h2('P&amp;L statement')}
-    ${statement}
-    ${h2('By event')}
-    ${byEvent}
-    ${pendingTbl}
-    <div style="margin:8px 0 0;">${h2('Event detail')}</div>
-    ${rows.map(eventSection).join('')}
+    ${section('Where the money stands', '', overview)}
+    ${section('Money in', `All sponsor money for ${yearLabel} events.`, moneyIn + owed)}
+    ${section('Money out', 'What the events cost, and Joy\u2019s fee for running them.', moneyOutTbl)}
+    ${section('Event by event', 'Each event\u2019s sponsor money, less its costs and Joy\u2019s fee.', byEvent)}
+    <div class="page-break">${section('Event details', 'Every sponsor and every cost, with receipts.', rows.map(eventSection).join(''))}</div>
     <div style="margin-top:8px;padding-top:16px;border-top:1px solid #e8e6e0;font-size:11px;color:#aaa;text-align:center;">Generated by Joy Life Event Tracker · ${new Date().toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric'})}</div>
     </body></html>`
     openPdfWindow(html)

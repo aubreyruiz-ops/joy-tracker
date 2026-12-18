@@ -530,6 +530,189 @@ export default function App() {
     openPdfWindow(html)
   }
 
+  // ── Internal finance report (Joy's own books): every client, every event, nothing excluded ──
+  const financeData = year => {
+    const events = data.events.filter(e => year === 'all' || e.date?.startsWith(year)).sort((a,b) => (a.date||'').localeCompare(b.date||''))
+    const ids = new Set(events.map(e => e.id))
+    const of = list => list.filter(x => ids.has(x.event_id))
+    const rows = events.map(ev => {
+      const spent = evtSpent(ev.id), gross = evtGross(ev.id), extra = evtExtra(ev.id), contrib = evtJoy(ev.id)
+      const invs = data.invoices.filter(i => i.event_id === ev.id)
+      const spons = data.sponsors.filter(s => s.event_id === ev.id && !s.joy_contribution)
+      const amt = (l, f = () => true) => l.filter(f).reduce((a,x) => a+Number(x.amount), 0)
+      return { ev, client: gc(ev.client_id), spent, gross, extra, contrib, net: gross + extra - contrib,
+        invoiced: amt(invs), invPaid: amt(invs, i => i.status === 'Paid'), invPending: amt(invs, i => i.status !== 'Paid'),
+        spRecv: amt(spons, s => s.status === 'Paid'), spPending: amt(spons, s => s.status !== 'Paid'),
+        surplus: evtSurplus(ev.id), billing: evtBilling(ev.id) }
+    })
+    return { events, rows, expenses: of(data.expenses), invoices: of(data.invoices), sponsors: of(data.sponsors), extras: of(data.extraCommissions) }
+  }
+
+  const exportFinanceReport = year => {
+    const { events, rows, invoices, sponsors, extras } = financeData(year)
+    const esc = v => String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+    const f = fmt, td = pdfTd, tbl = pdfTbl, link = pdfLink
+    const S = (k, list = rows) => list.reduce((a,r) => a + (Number(r[k])||0), 0)
+    const money = n => (n < 0 ? '−' : '') + f(Math.abs(n))
+    const col = n => n >= 0 ? '#059669' : '#DC2626'
+    const niceDate = d => d ? new Date(d + 'T00:00:00').toLocaleDateString('en-US', { month:'short', day:'numeric', year:'numeric' }) : ''
+    const niceRange = ev => ev.end_date && ev.end_date !== ev.date ? `${niceDate(ev.date)} – ${niceDate(ev.end_date)}` : niceDate(ev.date)
+    const section = (title, blurb, body) => `<div class="section"><h2>${title}</h2>${blurb ? `<p class="blurb">${blurb}</p>` : ''}${body}</div>`
+    const simple = items => `<table class="simple"><tbody>${items.map(([l, v, cls]) => `<tr class="${cls||''}"><td>${l}</td><td class="num">${v}</td></tr>`).join('')}</tbody></table>`
+    const step = (sign, label, amount, note, cls = '') => `<div class="step ${cls}"><div class="sign">${sign}</div><div class="label">${label}${note ? `<div class="note">${note}</div>` : ''}</div><div class="amt">${amount}</div></div>`
+    const billingWord = b => b === 'needs' ? '<span style="color:#DC2626;font-weight:700;">Needs invoice</span>' : b === 'pending' ? '<span style="color:#B45309;font-weight:700;">Invoice pending</span>' : b === 'complete' ? '<span style="color:#059669;font-weight:700;">Complete</span>' : '—'
+    const clientIds = [...new Set(rows.map(r => r.client.id))]
+    const gcioRows = rows.filter(r => r.client.gcio_style)
+    const needs = rows.filter(r => r.billing === 'needs')
+    const pendInvs = invoices.filter(i => i.status !== 'Paid' && Number(i.amount) > 0).sort((a,b) => Number(b.amount)-Number(a.amount))
+    const pendSps = sponsors.filter(s => !s.joy_contribution && s.status !== 'Paid').sort((a,b) => Number(b.amount)-Number(a.amount))
+    const contribs = sponsors.filter(s => s.joy_contribution)
+
+    const income = `<div class="bridge">
+      ${step('', 'Event commissions', f(S('gross')), `${rows.filter(r => r.gross > 0).length} events at each event's rate or fixed fee`)}
+      ${step('+', 'Extra commissions', f(S('extra')), `${extras.length} item${extras.length!==1?'s':''}: room blocks, ticket commissions and similar`)}
+      ${step('−', "Joy's own contributions", f(S('contrib')), contribs.length ? `${contribs.length} sponsorship${contribs.length!==1?'s':''} paid by Joy, taken out of commission` : '')}
+      ${step('=', "Joy's net income", money(S('net')), '', 'total ' + (S('net') >= 0 ? 'pos' : 'neg'))}
+    </div>`
+
+    const cash = simple([
+      ['Event costs fronted', f(S('spent'))],
+      ['Invoiced to clients', f(S('invoiced')), 'sub'],
+      ['&nbsp;&nbsp;Paid', f(S('invPaid'))],
+      ['&nbsp;&nbsp;Not paid yet', f(S('invPending'))],
+      [`Not invoiced yet <span class="muted">(${needs.length} event${needs.length!==1?'s':''} with costs and no invoice)</span>`, f(S('spent', needs) + S('gross', needs)), 'sub'],
+      ...(gcioRows.length ? [
+        ['Sponsor money for sponsor-funded events', f(S('spRecv', gcioRows) + S('spPending', gcioRows)), 'sub'],
+        ['&nbsp;&nbsp;Received', f(S('spRecv', gcioRows))],
+        ['&nbsp;&nbsp;Not received yet', f(S('spPending', gcioRows))],
+        [`Surplus owed to sponsor-funded clients <span class="muted">(sponsor money less costs and Joy's commission)</span>`, money(S('surplus', gcioRows)), 'sub'],
+      ] : []),
+    ])
+
+    const byClient = tbl(['Client','Events','Costs','Commission','Extra','Contrib.','Joy net income','Invoiced','Not paid'],
+      clientIds.map(cid => { const rs = rows.filter(r => r.client.id === cid); return { name: rs[0].client.name, rs, net: S('net', rs) } })
+        .sort((a,b) => b.net - a.net)
+        .map(c => `<tr>${td([esc(c.name), c.rs.length, f(S('spent', c.rs)), f(S('gross', c.rs)), f(S('extra', c.rs)), S('contrib', c.rs) ? '−'+f(S('contrib', c.rs)) : f(0), `<strong>${f(c.net)}</strong>`, f(S('invoiced', c.rs)), f(S('invPending', c.rs))])}</tr>`).join(''),
+      `<tr>${td(['<strong>Total</strong>', `<strong>${rows.length}</strong>`, `<strong>${f(S('spent'))}</strong>`, `<strong>${f(S('gross'))}</strong>`, `<strong>${f(S('extra'))}</strong>`, `<strong>${S('contrib') ? '−'+f(S('contrib')) : f(0)}</strong>`, `<strong>${f(S('net'))}</strong>`, `<strong>${f(S('invoiced'))}</strong>`, `<strong>${f(S('invPending'))}</strong>`])}</tr>`)
+
+    const byEvent = tbl(['Event','Client','Date','Rate','Costs','Commission','Extra','Contrib.','Joy net','Billing'],
+      rows.map(r => `<tr>${td([esc(r.ev.name), esc(r.client.name), niceRange(r.ev), commLabelFor(r.ev), f(r.spent), f(r.gross), r.extra ? f(r.extra) : '—', r.contrib ? '−'+f(r.contrib) : '—', `<strong>${f(r.net)}</strong>`, billingWord(r.billing)])}</tr>`).join(''),
+      `<tr>${td(['<strong>Total</strong>','','','', `<strong>${f(S('spent'))}</strong>`, `<strong>${f(S('gross'))}</strong>`, `<strong>${f(S('extra'))}</strong>`, `<strong>${S('contrib') ? '−'+f(S('contrib')) : '—'}</strong>`, `<strong>${f(S('net'))}</strong>`, ''])}</tr>`)
+
+    const outstanding = [
+      needs.length ? `<h3>Events not invoiced yet</h3>${tbl(['Event','Client','Date','Costs','Commission','To invoice'], needs.map(r => `<tr>${td([esc(r.ev.name), esc(r.client.name), niceRange(r.ev), f(r.spent), f(r.gross), `<strong>${f(r.spent + r.gross)}</strong>`])}</tr>`).join(''), `<tr>${td(['<strong>Total</strong>','','',f(S('spent', needs)),f(S('gross', needs)),`<strong>${f(S('spent', needs) + S('gross', needs))}</strong>`])}</tr>`)}` : '',
+      pendInvs.length ? `<h3>Invoices not paid yet</h3>${tbl(['Client','Event','Date','Invoice #','Amount','Link'], pendInvs.map(i => `<tr>${td([esc(cName(i.client_id)), esc(eName(i.event_id)), niceDate(i.date), esc(i.invoice_number||'—'), f(i.amount), link(i.invoice_url)])}</tr>`).join(''), `<tr>${td(['<strong>Total</strong>','','','',`<strong>${f(pendInvs.reduce((a,i)=>a+Number(i.amount),0))}</strong>`,''])}</tr>`)}` : '',
+      pendSps.length ? `<h3>Sponsor payments not received yet</h3>${tbl(['Sponsor','Client','Event','Invoice #','Amount'], pendSps.map(s => `<tr>${td([esc(s.sponsor_name), esc(cName(s.client_id)), esc(eName(s.event_id)), esc(s.invoice_number||'—'), f(s.amount)])}</tr>`).join(''), `<tr>${td(['<strong>Total</strong>','','','',`<strong>${f(pendSps.reduce((a,s)=>a+Number(s.amount),0))}</strong>`])}</tr>`)}` : '',
+    ].join('') || '<p class="blurb">Nothing outstanding.</p>'
+
+    const extrasTbl = (extras.length ? `<h3>Extra commissions</h3>${tbl(['Date','Client','Event','Description','Amount','Notes'], [...extras].sort((a,b)=>(a.date||'').localeCompare(b.date||'')).map(x => `<tr>${td([niceDate(x.date), esc(cName(x.client_id)), esc(eName(x.event_id)), esc(x.description), f(x.amount), esc(x.notes||'')])}</tr>`).join(''), `<tr>${td(['<strong>Total</strong>','','','',`<strong>${f(S('extra'))}</strong>`,''])}</tr>`)}` : '')
+      + (contribs.length ? `<h3>Joy's own contributions</h3>${tbl(['Date','Client','Event','Paid to','Amount','Notes'], contribs.map(s => `<tr>${td([niceDate(s.date), esc(cName(s.client_id)), esc(eName(s.event_id)), esc(s.sponsor_name), f(s.amount), esc(s.notes||'')])}</tr>`).join(''), `<tr>${td(['<strong>Total</strong>','','','',`<strong>${f(S('contrib'))}</strong>`,''])}</tr>`)}` : '')
+
+    const eventDetail = r => {
+      const ev = r.ev
+      const exps = data.expenses.filter(e => e.event_id === ev.id).sort((a,b) => (a.date||'').localeCompare(b.date||''))
+      const invs = data.invoices.filter(i => i.event_id === ev.id)
+      const spons = data.sponsors.filter(s => s.event_id === ev.id)
+      const xs = data.extraCommissions.filter(x => x.event_id === ev.id)
+      return `<div class="event">
+        <div class="ev-head"><h3 class="ev-name">${esc(ev.name)}</h3><div class="ev-date">${niceRange(ev)}</div></div>
+        <div class="ev-place">${[esc(r.client.name), esc(ev.city), esc(ev.location)].filter(Boolean).join(' · ')} · ${billingWord(r.billing)}</div>
+        <table class="simple ev-sum"><tbody>
+          <tr><td>Costs fronted</td><td class="num">${f(r.spent)}</td></tr>
+          <tr><td>Commission <span class="muted">(${commLabelFor(ev)})</span></td><td class="num">${f(r.gross)}</td></tr>
+          ${r.extra ? `<tr><td>Extra commissions</td><td class="num">+${f(r.extra)}</td></tr>` : ''}
+          ${r.contrib ? `<tr><td>Joy's own contribution</td><td class="num">−${f(r.contrib)}</td></tr>` : ''}
+          <tr class="tot"><td>Joy net income</td><td class="num">${f(r.net)}</td></tr>
+          ${r.client.gcio_style ? `<tr><td>Surplus to ${esc(r.client.name)}</td><td class="num" style="color:${col(r.surplus||0)};">${money(r.surplus||0)}</td></tr>` : ''}
+        </tbody></table>
+        ${xs.length ? `<h4>Extra commissions</h4>${tbl(['Date','Description','Amount','Notes'], xs.map(x => `<tr>${td([niceDate(x.date), esc(x.description), f(x.amount), esc(x.notes||'')])}</tr>`).join(''))}` : ''}
+        ${invs.length ? `<h4>Invoices</h4>${tbl(['Date','Invoice #','Amount','Status','Notes','Link'], invs.map(i => `<tr>${td([niceDate(i.date), esc(i.invoice_number||'—'), f(i.amount), esc(i.status), esc(i.notes||''), link(i.invoice_url)])}</tr>`).join(''))}` : ''}
+        ${spons.length ? `<h4>Sponsors</h4>${tbl(['Date','Sponsor','Amount','Status','Type','Invoice #','Notes'], spons.map(s => `<tr>${td([niceDate(s.date), esc(s.sponsor_name), f(s.amount), esc(s.status), s.joy_contribution ? 'Joy contribution' : 'External', esc(s.invoice_number||'—'), esc(s.notes||'')])}</tr>`).join(''))}` : ''}
+        ${exps.length ? `<h4>Costs</h4>${tbl(['Date','Category','Vendor','Description','Amount','Receipt'], exps.map(e => `<tr>${td([niceDate(e.date), esc(e.category||''), esc(e.vendor||''), esc(e.description||''), f(e.amount), link(e.receipt_url)])}</tr>`).join(''), `<tr>${td(['<strong>Total</strong>','','','',`<strong>${f(r.spent)}</strong>`,''])}</tr>`)}` : ''}
+      </div>`
+    }
+
+    const period = year === 'all' ? 'All years' : `January – December ${year}`
+    const html = `<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Joy corporate events finance report ${year === 'all' ? '' : year}</title>
+    <style>
+      *{box-sizing:border-box;margin:0;padding:0;}
+      body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:#111118;background:white;padding:48px 40px;max-width:1100px;margin:0 auto;line-height:1.45;}
+      h2{font-size:20px;font-weight:800;letter-spacing:-0.02em;margin:0 0 6px;}
+      h3{font-size:15px;font-weight:700;margin:24px 0 10px;}
+      h4{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:#999;margin:20px 0 8px;}
+      .blurb{font-size:14px;color:#555;margin:0 0 18px;}
+      .muted{color:#999;font-weight:400;}
+      .section{margin:0 0 48px;}
+      .bridge{border:1px solid #e8e6e0;border-radius:14px;overflow:hidden;max-width:760px;}
+      .step{display:flex;align-items:center;gap:16px;padding:16px 22px;border-bottom:1px solid #f0ede8;}
+      .step:last-child{border-bottom:none;}
+      .sign{width:18px;font-size:20px;font-weight:700;color:#999;text-align:center;}
+      .label{flex:1;font-size:15px;}
+      .note{font-size:12px;color:#999;margin-top:2px;}
+      .amt{font-size:17px;font-weight:600;font-variant-numeric:tabular-nums;}
+      .step.total{background:#f6f3fb;}
+      .step.total .label{font-weight:800;font-size:16px;}
+      .step.total .amt{font-size:24px;font-weight:900;}
+      .step.pos .amt{color:#059669;} .step.neg .amt{color:#DC2626;}
+      table.simple{width:100%;max-width:760px;border-collapse:collapse;margin-bottom:8px;}
+      table.simple td{padding:10px 4px;border-bottom:1px solid #f0ede8;font-size:14px;}
+      table.simple td.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;}
+      table.simple tr.sub td{font-weight:700;}
+      table.simple tr.tot td{font-weight:800;font-size:15px;border-top:2px solid #111118;border-bottom:none;padding-top:12px;}
+      td{font-variant-numeric:tabular-nums;}
+      .event{padding:28px 0 8px;border-top:2px solid #e8e6e0;}
+      .ev-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;}
+      .ev-name{font-size:17px;font-weight:800;margin:0;}
+      .ev-date{font-size:13px;color:#888;white-space:nowrap;}
+      .ev-place{font-size:13px;color:#888;margin:2px 0 0;}
+      .ev-sum{max-width:520px;margin-top:14px;}
+      .page-break{page-break-before:always;}
+      @media print{.no-print{display:none;} body{padding:0;} .event{page-break-inside:avoid;}}
+    </style>
+    </head><body>
+    <div style="display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:40px;padding-bottom:20px;border-bottom:3px solid #330066;">
+      <div>
+        <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.1em;color:#330066;font-weight:700;margin-bottom:8px;">Joy Life — Internal finance report</div>
+        <h1 style="font-size:28px;font-weight:900;letter-spacing:-0.03em;margin-bottom:6px;">Corporate events</h1>
+        <div style="font-size:14px;color:#666;">${period} &nbsp;·&nbsp; ${events.length} event${events.length!==1?'s':''} &nbsp;·&nbsp; ${clientIds.length} client${clientIds.length!==1?'s':''}</div>
+      </div>
+      <button class="no-print" onclick="window.print()" style="font-size:13px;padding:10px 20px;background:#330066;color:white;border:none;border-radius:10px;cursor:pointer;font-weight:700;">Print / Save PDF</button>
+    </div>
+    ${section("Joy's income", 'Everything Joy earned from these events, including extra commissions.', income)}
+    ${section('Money fronted and billed', 'Costs Joy paid on clients\u2019 behalf, what has been invoiced and collected, and sponsor money held for sponsor-funded clients.', cash)}
+    ${section('By client', '', byClient)}
+    ${section('Every event', '', byEvent)}
+    ${section('Outstanding', 'Money still to invoice or collect.', outstanding)}
+    ${extrasTbl ? section('Extra commissions and contributions', '', extrasTbl) : ''}
+    <div class="page-break">${section('Event details', 'Every invoice, sponsor payment, extra commission and cost, with receipts.', rows.map(eventDetail).join(''))}</div>
+    <div style="margin-top:8px;padding-top:16px;border-top:1px solid #e8e6e0;font-size:11px;color:#aaa;text-align:center;">Generated by Joy Life Event Tracker · ${new Date().toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric'})}</div>
+    </body></html>`
+    openPdfWindow(html)
+  }
+
+  // One flat ledger of every line item, for the finance team's spreadsheets.
+  const exportFinanceCsv = year => {
+    const { rows, expenses, invoices, sponsors, extras } = financeData(year)
+    const evById = Object.fromEntries(rows.map(r => [r.ev.id, r]))
+    const head = ['Type','Date','Client','Event','Event date','Category / status','Vendor / sponsor','Description','Amount','Invoice #','Link']
+    const lines = []
+    const add = (type, date, eid, cat, who, desc, amount, inv, url) => { const r = evById[eid]; lines.push([type, date||'', r?.client.name||cName(eid), r?.ev.name||eName(eid), r?.ev.date||'', cat||'', who||'', desc||'', Number(amount||0).toFixed(2), inv||'', url||'']) }
+    rows.forEach(r => add('Commission', r.ev.date, r.ev.id, commLabelFor(r.ev), '', 'Joy commission on event costs', r.gross))
+    extras.forEach(x => add('Extra commission', x.date, x.event_id, '', '', [x.description, x.notes].filter(Boolean).join(' — '), x.amount))
+    sponsors.filter(s => s.joy_contribution).forEach(s => add('Joy contribution', s.date, s.event_id, s.status, s.sponsor_name, s.notes, -Number(s.amount), s.invoice_number, s.payment_url))
+    sponsors.filter(s => !s.joy_contribution).forEach(s => add('Sponsor payment', s.date, s.event_id, s.status, s.sponsor_name, s.notes, s.amount, s.invoice_number, s.payment_url))
+    invoices.forEach(i => add('Invoice', i.date, i.event_id, i.status, '', i.notes, i.amount, i.invoice_number, i.invoice_url))
+    expenses.forEach(e => add('Expense', e.date, e.event_id, e.category, e.vendor, e.description, e.amount, '', e.receipt_url))
+    lines.sort((a,b) => (a[4]||'').localeCompare(b[4]||'') || a[3].localeCompare(b[3]) || a[0].localeCompare(b[0]) || (a[1]||'').localeCompare(b[1]||''))
+    const cell = v => { let s = String(v ?? ''); if (/^[=+\-@]/.test(s) && isNaN(Number(s))) s = "'" + s; return /[",\n\r]/.test(s) ? `"${s.replace(/"/g,'""')}"` : s }
+    const csv = '\ufeff' + [head, ...lines].map(l => l.map(cell).join(',')).join('\r\n')
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
+    a.download = `joy-corporate-events-ledger-${year === 'all' ? 'all-years' : year}.csv`
+    document.body.appendChild(a); a.click(); a.remove()
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+  }
+
   // ── Dashboard ───────────────────────────────────────────────────────────────
   const renderDashboard = () => {
     const years = [...new Set(data.events.map(e => e.date?.slice(0,4)).filter(Boolean))].sort((a,b) => b-a)
@@ -581,6 +764,9 @@ export default function App() {
             <h1 style={{ fontSize: 24, fontWeight: 900, color: C.ink, margin: '0 0 4px', letterSpacing: '-0.04em' }}>Overview</h1>
             <p style={{ fontSize: 14, color: C.inkLight, margin: 0 }}>{filteredEvents.length} events · {data.clients.length} clients{selYear !== 'all' ? ` · ${selYear}` : ''}</p>
           </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <Btn size="sm" onClick={() => exportFinanceReport(selYear)}>⬇ Finance report</Btn>
+          <Btn size="sm" onClick={() => exportFinanceCsv(selYear)}>⬇ CSV ledger</Btn>
           {/* Year filter tabs */}
           <div style={{ display: 'flex', gap: 6, background: C.borderLight, borderRadius: 12, padding: 4 }}>
             {['all', ...years].map(y => (
@@ -588,6 +774,7 @@ export default function App() {
                 {y === 'all' ? 'All time' : y}
               </button>
             ))}
+          </div>
           </div>
         </div>
 

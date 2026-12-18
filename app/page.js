@@ -741,7 +741,7 @@ export default function App() {
     // Recalculate totals for filtered year
     const yearNet = selYear === 'all'
       ? data.clients.reduce((a,c) => a+cliNet(c.id), 0)
-      : filteredEvents.reduce((a,ev) => a+evtNet(ev.id), 0) + data.extraCommissions.filter(ec => filteredEvents.some(ev => ev.id === ec.event_id)).reduce((a,ec) => a+Number(ec.amount), 0)
+      : filteredEvents.reduce((a,ev) => a+evtNet(ev.id), 0)
     const yearSpent = filteredExpenses.reduce((a,e) => a+Number(e.amount), 0)
     const pendingInvs = filteredInvoices.filter(i => i.status==='Pending' && Number(i.amount)>0)
     const pendingTotal = pendingInvs.reduce((a,i) => a+Number(i.amount), 0)
@@ -749,7 +749,7 @@ export default function App() {
     const pendingSpTotal = pendingSps.reduce((a,s) => a+Number(s.amount), 0)
 
     // Per-client stats for selected year
-    const clientYearNet = cid => selYear === 'all' ? cliNet(cid) : filteredEvents.filter(e => e.client_id === cid).reduce((a,ev) => a+evtNet(ev.id), 0) + data.extraCommissions.filter(ec => filteredEvents.some(ev => ev.id === ec.event_id && ev.client_id === cid)).reduce((a,ec) => a+Number(ec.amount), 0)
+    const clientYearNet = cid => selYear === 'all' ? cliNet(cid) : filteredEvents.filter(e => e.client_id === cid).reduce((a,ev) => a+evtNet(ev.id), 0)
     const clientYearSpent = cid => filteredExpenses.filter(e => e.client_id === cid).reduce((a,e) => a+Number(e.amount), 0)
     const clientYearExtSp = cid => filteredSponsors.filter(s => s.client_id === cid && !s.joy_contribution).reduce((a,s) => a+Number(s.amount), 0)
     const clientYearSurplus = cid => {
